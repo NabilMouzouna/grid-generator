@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Image Grid Generator</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #111827;
+      --muted: #6b7280;
+      --text: #e5e7eb;
+      --accent: #3b82f6;
+      --accent-contrast: #ffffff;
+      --border: #1f2937;
+    }
+    body {
+      margin: 0;
+      padding: 24px;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, Helvetica Neue, Arial, "Apple Color Emoji", "Segoe UI Emoji";
+      background: radial-gradient(1200px 800px at 20% 0%, #0b1220 40%, #060a12 100%), var(--bg);
+      color: var(--text);
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .panel {
+      background: linear-gradient(180deg, rgba(255,255,255,0.04), rgba(255,255,255,0.02));
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.04);
+      backdrop-filter: blur(10px);
+    }
+    .controls {
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    label {
+      font-size: 14px;
+      color: var(--muted);
+    }
+    input[type="file"] {
+      color: var(--text);
+    }
+    button {
+      background: var(--accent);
+      color: var(--accent-contrast);
+      border: 0;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.08s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+      box-shadow: 0 6px 18px rgba(59,130,246,0.35);
+    }
+    button:hover { transform: translateY(-1px); }
+    button:active { transform: translateY(0); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    #status {
+      font-size: 14px;
+      color: var(--muted);
+      min-height: 20px;
+    }
+    .canvas-wrap {
+      margin-top: 16px;
+      background: #0b1020;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);
+    }
+    canvas {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 8px;
+      background: #000000;
+    }
+    a#download {
+      color: var(--text);
+      text-decoration: none;
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      border-radius: 8px;
+      display: inline-block;
+      transition: background 0.2s ease;
+    }
+    a#download:hover {
+      background: rgba(255,255,255,0.06);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="panel">
+      <div class="controls">
+        <label for="upload">Select images</label>
+        <input type="file" id="upload" multiple accept="image/*" />
+        <button id="generate">Generate Grid</button>
+        <a id="download" href="#" download="grid.png">Download</a>
+      </div>
+      <br>
+      <div id="status" role="status" aria-live="polite"></div>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="canvas"></canvas>
+    </div>
+  </div>
+
+  <script>
+    const upload = document.getElementById("upload");
+    const generate = document.getElementById("generate");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const download = document.getElementById("download");
+    const statusEl = document.getElementById("status");
+
+    let images = [];
+
+    upload.addEventListener("change", (e) => {
+      const files = [...e.target.files];
+      if (!files.length) {
+        statusEl.textContent = "No files selected.";
+        images = [];
+        return;
+      }
+      images = files.map(file => {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.src = URL.createObjectURL(file);
+        return img;
+      });
+      statusEl.textContent = `Loaded ${files.length} image${files.length === 1 ? "" : "s"}.`;
+    });
+
+    generate.addEventListener("click", async () => {
+      try {
+        if (!images.length) {
+          statusEl.textContent = "Please select images first.";
+          return;
+        }
+
+        generate.disabled = true;
+        upload.disabled = true;
+        statusEl.textContent = "Loading images...";
+
+        const gridCells = images.length; // one cell per image requested
+        const cols = Math.ceil(Math.sqrt(gridCells));
+        const rows = Math.ceil(gridCells / cols);
+        // Compute cell size to fit available width inside the canvas wrapper
+        const wrapper = canvas.parentElement;
+        const wrapperStyles = getComputedStyle(wrapper);
+        const availableWidth = wrapper.clientWidth - parseFloat(wrapperStyles.paddingLeft) - parseFloat(wrapperStyles.paddingRight);
+        const cellSizeCss = Math.max(60, Math.floor(availableWidth / cols)); // minimum size per cell
+
+        const usable = images.slice(0, gridCells);
+
+        // Ensure all images are loaded (or capture failures)
+        const results = await Promise.allSettled(usable.map(img => new Promise((resolve, reject) => {
+          if (img.complete && img.naturalWidth > 0) {
+            resolve();
+            return;
+          }
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("Image failed to load"));
+        })));
+
+        const loadedImages = usable.filter((img, idx) => results[idx].status === "fulfilled");
+        const failedCount = usable.length - loadedImages.length;
+
+        // High-DPI scaling to avoid pixelation
+        const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+        const canvasCssWidth = cols * cellSizeCss;
+        const canvasCssHeight = rows * cellSizeCss;
+        canvas.style.width = canvasCssWidth + "px";
+        canvas.style.height = canvasCssHeight + "px";
+        canvas.width = Math.floor(canvasCssWidth * dpr);
+        canvas.height = Math.floor(canvasCssHeight * dpr);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.scale(dpr, dpr);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+
+        // Fill background white
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvasCssWidth, canvasCssHeight);
+
+        // Draw each loaded image into its cell (square-ish grid sized to count)
+        const cellSize = cellSizeCss; // drawing in CSS pixels due to scaled context
+        for (let i = 0; i < gridCells; i++) {
+          const x = (i % cols) * cellSize;
+          const y = Math.floor(i / cols) * cellSize;
+          if (i < loadedImages.length) {
+            drawImageCover(ctx, loadedImages[i], x, y, cellSize, cellSize);
+          } else {
+            // Optional: draw a subtle placeholder for empty cells
+            ctx.strokeStyle = "#e5e7eb"; // light gray
+            ctx.strokeRect(x + 0.5, y + 0.5, cellSize - 1, cellSize - 1);
+          }
+        }
+
+        download.href = canvas.toDataURL("image/png");
+
+        const drawnCount = Math.min(loadedImages.length, gridCells);
+        if (failedCount > 0) {
+          statusEl.textContent = `Grid ready. Drew ${drawnCount}/${gridCells} image(s). ${failedCount} failed to load.`;
+        } else if (drawnCount < gridCells) {
+          statusEl.textContent = `Grid ready. Drew ${drawnCount}/${gridCells} image(s). ${gridCells - drawnCount} cell(s) empty.`;
+        } else {
+          statusEl.textContent = `Grid ready. Drew ${drawnCount}/${gridCells} image(s).`;
+        }
+      } catch (err) {
+        statusEl.textContent = "Error generating grid. Please try again.";
+      } finally {
+        // Re-enable controls
+        generate.disabled = false;
+        upload.disabled = false;
+        // Best-effort: revoke Object URLs to free memory
+        images.forEach(img => {
+          try { URL.revokeObjectURL(img.src); } catch {}
+        });
+      }
+    });
+
+    // Utility: draw image to cover the target rect while preserving aspect ratio
+    function drawImageCover(context, image, dx, dy, dWidth, dHeight) {
+      const sWidth = image.naturalWidth || image.width;
+      const sHeight = image.naturalHeight || image.height;
+      if (!sWidth || !sHeight) {
+        return;
+      }
+      const targetRatio = dWidth / dHeight;
+      const sourceRatio = sWidth / sHeight;
+
+      let sx = 0, sy = 0, sw = sWidth, sh = sHeight;
+      if (sourceRatio > targetRatio) {
+        // Source is wider -> crop horizontally
+        sh = sHeight;
+        sw = Math.floor(sh * targetRatio);
+        sx = Math.floor((sWidth - sw) / 2);
+        sy = 0;
+      } else {
+        // Source is taller -> crop vertically
+        sw = sWidth;
+        sh = Math.floor(sw / targetRatio);
+        sx = 0;
+        sy = Math.floor((sHeight - sh) / 2);
+      }
+      context.drawImage(image, sx, sy, sw, sh, dx, dy, dWidth, dHeight);
+    }
+  </script>
+</body>
+</html>
